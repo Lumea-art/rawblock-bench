@@ -134,3 +134,133 @@ def test_device_too_small_is_reported(tmp_path) -> None:
 def test_invalid_config_is_rejected(tmp_path, overrides) -> None:
     with pytest.raises(BenchError):
         run_benchmark(make_config(tmp_path, **overrides), device_factory=make_factory())
+
+
+class FixedDevice(FakeDevice):
+    """FakeDevice that also offers registered fixed buffers for the workload."""
+
+    def __init__(self, size: int, block_bytes: int) -> None:
+        super().__init__(size)
+        self._block_bytes = block_bytes
+        self._fixed: list[bytearray] = []
+        self.fixed_uses = 0
+
+    def fixed_buffer(self, slot: int):
+        while len(self._fixed) <= slot:
+            self._fixed.append(bytearray(self._block_bytes))
+        self.fixed_uses += 1
+        return memoryview(self._fixed[slot])
+
+
+def test_result_records_schema_and_environment(tmp_path) -> None:
+    result = run_benchmark(make_config(tmp_path), device_factory=make_factory())
+    assert result["schema_version"] == 1
+    assert result["pattern"] == "roundtrip"
+    assert result["environment"]["device_type"] == "regular_file"
+    assert result["environment"]["python"]
+    assert result["environment"]["kernel"]
+    assert result["engine_info"] == {}
+
+
+@pytest.mark.parametrize(
+    "pattern", ["roundtrip", "write-read", "seq-write", "seq-read", "rand-read", "mixed"]
+)
+def test_every_pattern_verifies_its_reads(tmp_path, pattern) -> None:
+    result = run_benchmark(
+        make_config(tmp_path, pattern=pattern, objects=10), device_factory=make_factory()
+    )
+    assert result["pattern"] == pattern
+    assert result["verified_round_trips"] > 0
+
+
+def test_seq_write_verifies_through_untimed_reads(tmp_path) -> None:
+    result = run_benchmark(
+        make_config(tmp_path, pattern="seq-write", objects=3), device_factory=make_factory()
+    )
+    assert result["verified_round_trips"] == 3
+    assert result["write_bytes"] == 3 * 4096
+    assert result["read_bytes"] == 0
+    assert "write_p50_ns" in result and "write_mib_s" in result
+    assert "read_p50_ns" not in result and "read_mib_s" not in result
+
+
+def test_seq_read_seeds_untimed_then_measures_reads(tmp_path) -> None:
+    result = run_benchmark(
+        make_config(tmp_path, pattern="seq-read", objects=3), device_factory=make_factory()
+    )
+    assert result["verified_round_trips"] == 3
+    assert result["write_bytes"] == 0
+    assert result["read_bytes"] == 3 * 4096
+    assert "read_p50_ns" in result and "read_mib_s" in result
+    assert "write_p50_ns" not in result and "write_mib_s" not in result
+
+
+def test_write_read_times_both_phases(tmp_path) -> None:
+    result = run_benchmark(
+        make_config(tmp_path, pattern="write-read", objects=4), device_factory=make_factory()
+    )
+    assert result["verified_round_trips"] == 4
+    assert result["write_bytes"] == 4 * 4096
+    assert result["read_bytes"] == 4 * 4096
+
+
+def test_mixed_is_thirty_percent_writes(tmp_path) -> None:
+    result = run_benchmark(
+        make_config(tmp_path, pattern="mixed", objects=10), device_factory=make_factory()
+    )
+    assert result["write_bytes"] == 3 * 4096
+    assert result["read_bytes"] == 7 * 4096
+    assert result["verified_round_trips"] == 7
+
+
+def test_rand_read_is_seeded(tmp_path) -> None:
+    first = run_benchmark(
+        make_config(tmp_path, pattern="rand-read", objects=10, seed=7),
+        device_factory=make_factory(),
+    )
+    second = run_benchmark(
+        make_config(tmp_path, pattern="rand-read", objects=10, seed=7),
+        device_factory=make_factory(),
+    )
+    assert first["seed"] == second["seed"] == 7
+    assert first["read_bytes"] == second["read_bytes"] == 10 * 4096
+
+
+def test_fixed_buffers_are_used_by_the_workload(tmp_path) -> None:
+    made: list[FixedDevice] = []
+
+    def factory(config, total_bytes):
+        device = FixedDevice(total_bytes, config.block_bytes)
+        made.append(device)
+        return device, "fake-fixed"
+
+    result = run_benchmark(
+        make_config(
+            tmp_path,
+            backend="io_uring",
+            engine="lmcache",
+            fixed_buffers=True,
+            batch_size=2,
+            objects=4,
+        ),
+        device_factory=factory,
+    )
+    assert result["verified_round_trips"] == 4
+    assert result["fixed_buffers"] is True
+    assert made and made[0].fixed_uses > 0
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"fixed_buffers": True},
+        {"fixed_buffers": True, "backend": "io_uring", "engine": "python"},
+        {"placement_id": 0},
+        {"placement_id": 70000},
+        {"seed": -1},
+        {"pattern": "nope"},
+    ],
+)
+def test_invalid_pattern_and_engine_options_are_rejected(tmp_path, overrides) -> None:
+    with pytest.raises(BenchError):
+        run_benchmark(make_config(tmp_path, **overrides), device_factory=make_factory())

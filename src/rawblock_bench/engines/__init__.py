@@ -27,12 +27,15 @@ def open_engine(
     odirect: bool = False,
     alignment: int = 4096,
     queue_depth: int = 64,
+    fixed_buffer_count: int = 0,
+    block_bytes: int = 65536,
+    placement_id: int | None = None,
 ) -> tuple[RawBlockIO, str]:
     """Open the requested engine and return ``(device, engine_name)``.
 
-    ``auto`` prefers the LMCache extension, since that is the API the harness
-    was written against, and falls back to the stdlib POSIX engine only for
-    ``--backend posix``.
+    ``auto`` prefers the LMCache extension when it is installed (it is the API
+    the harness was written against) and otherwise uses the stdlib POSIX engine
+    for ``--backend posix``.
     """
     if backend not in _BACKENDS:
         raise BenchError(f"unsupported backend: {backend!r}")
@@ -46,6 +49,8 @@ def open_engine(
             "build it from LMCache's rust/raw_block or use --engine python --backend posix"
         )
     if engine == "python":
+        if fixed_buffer_count:
+            raise EngineUnavailable("--fixed-buffers is only supported by the lmcache engine")
         if backend != "posix":
             raise EngineUnavailable(
                 "the python engine supports only --backend posix; use --engine lmcache for io_uring"
@@ -58,6 +63,9 @@ def open_engine(
             odirect=odirect,
             alignment=alignment,
             queue_depth=queue_depth,
+            fixed_buffer_count=fixed_buffer_count,
+            block_bytes=block_bytes,
+            placement_id=placement_id,
         )
         return device, "lmcache"
     if backend == "io_uring":
@@ -65,4 +73,6 @@ def open_engine(
             "io_uring needs the lmcache engine ('lmcache_rust_raw_block_io'); "
             "install it or use --backend posix"
         )
+    if fixed_buffer_count:
+        raise EngineUnavailable("--fixed-buffers is only supported by the lmcache engine")
     return PythonPosixEngine(path, odirect=odirect, alignment=alignment), "python"

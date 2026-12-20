@@ -21,7 +21,10 @@ pytest -q
 - Keep Python 3.10 compatibility.
 - Add a test for any behaviour change. Unit tests use the in-memory `FakeDevice`
   in `tests/test_benchmark.py`; the Python engine is exercised against a real
-  temporary file.
+  temporary file. `tests/test_lmcache_integration.py` runs when the
+  `lmcache_rust_raw_block_io` extension is installed and is skipped otherwise.
+- New workloads go in `plan_round` (`src/rawblock_bench/benchmark.py`); a new
+  engine implements the `RawBlockIO` protocol (see `docs/custom-engine.md`).
 - Keep the JSON keys listed in `docs/design.md` stable.
 
 ## Commits and pairing

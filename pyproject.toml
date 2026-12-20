@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rawblock-bench"
-version = "0.1.0"
+version = "0.2.0"
 description = "Standalone raw-block I/O benchmark harness with pluggable engines and an optional LMCache raw-block adapter"
 readme = "README.md"
 requires-python = ">=3.10"
